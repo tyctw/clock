@@ -1,109 +1,203 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ChevronLeft, ChevronRight, Heart, MessageCircleHeart, Quote, Send, Sparkles } from 'lucide-react';
-import { Link } from 'react-router-dom';
-import { supabase } from '../lib/supabase';
+import { ChevronLeft, ChevronRight, CirclePlay, Clock3, Heart, MailOpen, RefreshCw, Send, Shuffle, Sparkles } from 'lucide-react';
+import { Cheer, isLocalWall, pageSize, readCheers, todayCount } from '../lib/cheers';
 import { WishRitualModal } from './WishRitualModal';
+import './cheer-wall.css';
 
-interface Cheer { id: number; message: string; createdAt: string; }
+const saveKey = 'clock.cheer.hearts.' + (isLocalWall ? 'preview' : 'public');
+const dateFormat = new Intl.DateTimeFormat('zh-TW', {
+  timeZone: 'Asia/Taipei', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
+const filters = [
+  { id: 'new', name: '最新', Icon: Clock3 },
+  { id: 'shuffle', name: '隨機', Icon: Shuffle },
+  { id: 'saved', name: '收藏', Icon: Heart },
+] as const;
+type Filter = typeof filters[number]['id'];
 
-const colors = [
-  'border-rose-200 border-t-rose-400 text-rose-500',
-  'border-amber-200 border-t-amber-400 text-amber-500',
-  'border-sky-200 border-t-sky-400 text-sky-500',
-  'border-violet-200 border-t-violet-400 text-violet-500',
-  'border-emerald-200 border-t-emerald-400 text-emerald-500',
-];
+function savedHearts(): number[] {
+  try {
+    const saved = JSON.parse(localStorage.getItem(saveKey) || '[]');
+    if (Array.isArray(saved)) return saved.filter(Number.isSafeInteger);
+  } catch { /* Storage may be unavailable in private browsing. */ }
+  return [];
+}
 
-const PAGE_SIZE = 150;
+function shuffle(rows: Cheer[]) {
+  const result = [...rows];
+  for (let i = result.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [result[i], result[j]] = [result[j], result[i]];
+  }
+  return result;
+}
+
+function CheerNote({ post, saved, fresh, toggle }: {
+  post: Cheer; saved: boolean; fresh: boolean; toggle: () => void;
+}) {
+  const stamp = Math.abs(post.id + 1) % 6;
+  return (
+    <article className={'cheer-note' + (fresh ? ' cheer-fresh' : '')} data-stamp={stamp}>
+      <div className="cheer-note-head">
+        <span aria-hidden="true" className="cheer-quote">“</span>
+        {fresh && <span className="cheer-just-sent">我的新祝福</span>}
+        <div className="cheer-postmark" aria-hidden="true">
+          <svg viewBox="0 0 64 26" fill="none" stroke="currentColor">
+            {[5, 12, 19].map(y => <path key={y} d={`M0 ${y} c16 -12 32 12 56 0`} />)}
+          </svg>
+          <span className="cheer-stamp" />
+        </div>
+      </div>
+      <p dir="auto">{post.message}</p>
+      <div className="cheer-note-foot">
+        <time dateTime={post.created_at}>{dateFormat.format(new Date(post.created_at))}</time>
+        <button type="button" aria-pressed={saved} title={saved ? '取消收藏' : '收藏這則祝福'} onClick={toggle}>
+          <Heart size={20} fill={saved ? 'currentColor' : 'none'} />
+        </button>
+      </div>
+    </article>
+  );
+}
 
 export const CheerWallPageV2: React.FC = () => {
-  const [cheers, setCheers] = useState<Cheer[]>([]);
-  const [message, setMessage] = useState('');
-  const [agreed, setAgreed] = useState(false);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [error, setError] = useState('');
-  const [stats, setStats] = useState({ total: 0, today: 0 });
+  const [rows, setRows] = useState<Cheer[]>([]);
+  const [total, setTotal] = useState<number | null>(null);
+  const [today, setToday] = useState<number | null>(null);
+  const [filter, setFilter] = useState<Filter>('new');
+  const [saved, setSaved] = useState(savedHearts);
   const [page, setPage] = useState(1);
-  const [ritual, setRitual] = useState<{ message: string; requestId: string } | null>(null);
-  const lock = useRef(false);
-
-  const loadCheers = async () => {
-    const start = (page - 1) * PAGE_SIZE;
-    const { data } = await supabase.from('cheers').select('id, message, created_at').order('created_at', { ascending: false }).range(start, start + PAGE_SIZE - 1);
-    if (data) setCheers(data.map((item) => ({ id: item.id, message: item.message, createdAt: item.created_at })));
-  };
-
-  const loadStats = async () => {
-    const { count: total } = await supabase.from('cheers').select('*', { count: 'exact', head: true });
-    const today = new Date(); today.setHours(0, 0, 0, 0);
-    const { count: todayCount } = await supabase.from('cheers').select('*', { count: 'exact', head: true }).gte('created_at', today.toISOString());
-    setStats({ total: total ?? 0, today: todayCount ?? 0 });
-  };
+  const [pageCount, setPageCount] = useState(1);
+  const [reload, setReload] = useState(0);
+  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [modal, setModal] = useState<'write' | 'preview' | null>(null);
+  const [lastPost, setLastPost] = useState<Cheer | null>(null);
+  const wall = useRef<HTMLElement>(null);
+  const savedIds = filter === 'saved' ? saved : undefined;
 
   useEffect(() => {
-    loadCheers();
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, [page]);
-  useEffect(() => { loadStats(); }, []);
+    let active = true;
+    todayCount().then(count => { if (active) setToday(count); }).catch(() => { if (active) setToday(null); });
+    return () => { active = false; };
+  }, [reload, lastPost]);
 
-  const completeSubmit = async () => {
-    if (!ritual || lock.current) return;
-    lock.current = true; setIsSubmitting(true); setError('');
-    try {
-      const { data, error: submitError } = await supabase.rpc('submit_cheer', { p_message: ritual.message.slice(0, 100), p_request_id: ritual.requestId }).single();
-      if (submitError) throw submitError;
-      if (data && page === 1) setCheers((current) => [{ id: data.id, message: data.message, createdAt: data.created_at }, ...current].slice(0, PAGE_SIZE));
-      if (page !== 1) setPage(1);
-      setMessage(''); setAgreed(false); loadStats();
-    } catch {
-      setError('祝福暫時無法送出，請稍後再試。');
-    } finally {
-      lock.current = false; setIsSubmitting(false); setRitual(null);
+  useEffect(() => {
+    let active = true;
+    setStatus('loading');
+    readCheers(page, savedIds).then(({ rows, count }) => {
+      if (!active) return;
+      if (!savedIds) setTotal(count);
+      const pages = Math.max(1, Math.ceil(count / pageSize));
+      setPageCount(pages);
+      if (page > pages) { setPage(pages); return; }
+      setRows(filter === 'shuffle' ? shuffle(rows) : rows);
+      setStatus('ready');
+    }).catch(() => { if (active) setStatus('error'); });
+    return () => { active = false; };
+  }, [page, filter, savedIds, reload, lastPost]);
+
+  const toggleHeart = (id: number) => {
+    const next = saved.includes(id) ? saved.filter(item => item !== id) : [...saved, id];
+    setSaved(next);
+    try { localStorage.setItem(saveKey, JSON.stringify(next)); } catch { /* Keep session favorites. */ }
+  };
+
+  const scrollToWall = () => {
+    wall.current?.focus({ preventScroll: true });
+    wall.current?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+  };
+
+  const selectFilter = (id: Filter) => {
+    if (id === 'shuffle') {
+      const pages = Math.ceil((total || 1) / pageSize);
+      const randomPage = Math.floor(Math.random() * pages) + 1;
+      if (id === filter && randomPage === page) setRows(shuffle(rows));
+      setPage(randomPage);
+    } else {
+      setPage(1);
     }
+    setFilter(id);
   };
-
-  const startSubmit = (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!message.trim() || !agreed || isSubmitting) return;
-    setRitual({ message: message.trim(), requestId: crypto.randomUUID() });
-  };
-
-  const totalPages = Math.max(1, Math.ceil(stats.total / PAGE_SIZE));
 
   return (
-    <main className="mx-auto w-full max-w-6xl animate-fade-in px-4 pb-12">
-      <Link to="/" className="mb-6 inline-flex items-center gap-2 rounded-full bg-white/70 px-4 py-2 text-sm font-bold text-slate-500 shadow-sm transition-colors hover:text-rose-600"><ArrowLeft className="h-4 w-4" />回到首頁</Link>
-
-      <section className="relative overflow-hidden rounded-t-[2.5rem] border border-b-0 border-[#efddea] bg-[#fffdfa] px-6 py-10 text-[#64384d] sm:px-10 sm:py-12">
-        <div className="absolute inset-0 opacity-50 [background-image:radial-gradient(#f1cdd5_1px,transparent_1px)] [background-size:18px_18px]" /><div className="absolute -right-16 -top-20 h-80 w-80 rounded-full bg-rose-200/70 blur-3xl" /><div className="absolute -bottom-24 left-1/3 h-64 w-64 rounded-full bg-amber-200/50 blur-3xl" />
-        <div className="relative mx-auto max-w-5xl text-center sm:text-left">
-          <span className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-rose-100 to-amber-100 text-rose-500 shadow-sm ring-1 ring-rose-200 sm:mx-0"><MessageCircleHeart className="h-7 w-7" /></span>
-          <p className="mb-3 text-xs font-black tracking-[0.24em] text-rose-500">CHEER TOGETHER</p>
-          <h1 className="text-3xl font-black tracking-tight sm:text-5xl">考生加油打氣牆</h1>
-          <p className="mx-auto mt-4 max-w-xl text-sm font-medium leading-7 text-[#866374] sm:mx-0 sm:text-left sm:text-base">把你的祝福留在這裡，讓每一位正在努力的考生，都收到一點前進的力量。</p>
-          <div className="mt-7 flex justify-center gap-3 sm:absolute sm:right-0 sm:top-1/2 sm:mt-0 sm:-translate-y-1/2">
-            <div className="rounded-2xl border border-rose-200 bg-white/75 px-5 py-3 shadow-sm backdrop-blur-sm"><b className="block text-2xl tabular-nums text-rose-500">{stats.total}</b><span className="text-xs font-bold text-rose-900/55">總祝福數</span></div>
-            <div className="rounded-2xl border border-amber-200 bg-white/75 px-5 py-3 shadow-sm backdrop-blur-sm"><b className="block text-2xl tabular-nums text-amber-500">{stats.today}</b><span className="text-xs font-bold text-amber-900/55">今日新增</span></div>
+    <>
+      <link rel="preload" as="image" href={import.meta.env.BASE_URL + 'cheer/night.webp'} fetchPriority="low" />
+      <section className="cheer-hero" aria-labelledby="cheer-title">
+        <div className="cheer-sky" aria-hidden="true">
+          <img src={import.meta.env.BASE_URL + 'cheer/sky.webp'} fetchPriority="high" alt="" />
+          <i className="cheer-meteor" /><i className="cheer-meteor" />
+          {[...Array(29)].map((_, i) => (
+            <i key={i} className="cheer-star" style={{
+              left: (i * 37.5 % 98) + '%', top: (i * 23.63 % 93) + '%', animationDelay: -i * .57 + 's',
+            }} />
+          ))}
+        </div>
+        <div className="cheer-width">
+          <div className="cheer-intro">
+            <div className="cheer-kicker" lang="en">CHEER WALL</div>
+            <h1 id="cheer-title"><img src={import.meta.env.BASE_URL + 'cheer/title.webp'} width="1050" height="350" alt="會考加油牆" /></h1>
+            <p>把祝福摺成紙飛機，送給每一位努力的考生。</p>
+            <div className="cheer-actions">
+              <button className="cheer-primary" onClick={() => setModal('write')}><Send size={19} />寫下祝福</button>
+              <button className="cheer-secondary" onClick={() => setModal('preview')}><CirclePlay size={20} />預覽動畫</button>
+            </div>
+            <div className="cheer-stats">
+              <span><Heart size={17} />累積 <b>{total?.toLocaleString() ?? '—'}</b> 則祝福</span>
+              <span><Sparkles size={17} />今日新增 <b>{today?.toLocaleString() ?? '—'}</b> 則</span>
+            </div>
           </div>
         </div>
       </section>
 
-      <section className="relative z-10 mx-auto max-w-6xl rounded-b-[2.5rem] border border-[#efddea] bg-[#fffdfa] p-5 shadow-[0_22px_55px_rgba(141,77,105,0.12)] sm:p-7">
-        <div className="mb-4 flex items-center gap-3"><span className="flex h-10 w-10 items-center justify-center rounded-xl bg-rose-100 text-rose-600"><Heart className="h-5 w-5 fill-current" /></span><div><h2 className="font-black text-slate-800">留下一句祝福</h2><p className="text-xs font-medium text-slate-500">你的話，可能正好成為某人的力量。</p></div></div>
-        <form onSubmit={startSubmit}>
-          <textarea value={message} onChange={(event) => { setMessage(event.target.value); setError(''); }} maxLength={100} disabled={isSubmitting} placeholder="例如：穩穩寫完每一題，你一定可以！" className="min-h-[112px] w-full resize-none rounded-2xl border border-rose-100 bg-rose-50/40 px-4 py-3 text-slate-700 outline-none transition focus:border-rose-300 focus:ring-4 focus:ring-rose-100" />
-          <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><label className="flex items-center gap-2 text-xs font-medium text-slate-500"><input type="checkbox" checked={agreed} onChange={(event) => { setAgreed(event.target.checked); setError(''); }} className="h-4 w-4 rounded border-slate-300 accent-rose-500" />我同意遵守留言規範，不發布不當內容。</label><div className="flex items-center justify-between gap-3 sm:justify-end"><span className="text-xs text-slate-400">{message.length}/100</span><button type="submit" disabled={!message.trim() || !agreed || isSubmitting} className="inline-flex items-center gap-2 rounded-xl bg-[#d95669] px-4 py-2.5 text-sm font-black text-white shadow-md shadow-rose-200 transition hover:-translate-y-0.5 hover:bg-rose-600 disabled:cursor-not-allowed disabled:opacity-45">送出祝福 <Send className="h-4 w-4" /></button></div></div>
-          {error && <p className="mt-3 text-sm font-bold text-rose-600">{error}</p>}
-        </form>
+      <section className="cheer-wall cheer-width" ref={wall} tabIndex={-1} aria-labelledby="cheer-wall-title">
+        <div className="cheer-toolbar">
+          <h2 id="cheer-wall-title"><span aria-hidden="true" className="cheer-glint" />大家的祝福</h2>
+          {isLocalWall && <small title="包含範例，留言只會儲存在這台裝置">本機預覽</small>}
+          <div className="cheer-filters" role="group" aria-label="瀏覽祝福">
+            {filters.map(({ name, id, Icon }) => (
+              <button key={id} type="button" aria-pressed={filter === id} onClick={() => selectFilter(id)}>
+                <Icon size={16} />{name}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div aria-busy={status === 'loading'}>
+          {status === 'error' ? (
+            <div className="cheer-empty" role="alert">暫時載入不了祝福。
+              <button className="cheer-secondary" onClick={() => setReload(n => n + 1)}><RefreshCw size={17} />重新載入</button>
+            </div>
+          ) : status === 'loading' && !rows.length ? (
+            <div className="cheer-grid" aria-label="載入中">{[1, 2, 3].map(n => <div className="cheer-note cheer-placeholder" key={n} />)}</div>
+          ) : rows.length ? (
+            <div className="cheer-grid">
+              {rows.map(post => <CheerNote key={post.id} post={post} saved={saved.includes(post.id)}
+                fresh={post.id === lastPost?.id} toggle={() => toggleHeart(post.id)} />)}
+            </div>
+          ) : (
+            <div className="cheer-empty">
+              <MailOpen size={36} />
+              {filter === 'saved' ? '點一下祝福卡上的愛心，就能在這裡重讀。' : '還沒有祝福，來當第一個寫下祝福的人吧！'}
+              <button className="cheer-secondary" onClick={() => filter === 'saved' ? selectFilter('new') : setModal('write')}>
+                {filter === 'saved' ? '看看最新祝福' : '寫下祝福'}
+              </button>
+            </div>
+          )}
+        </div>
+        {status === 'ready' && pageCount > 1 && <nav aria-label="祝福分頁" className="cheer-paging">
+          <button disabled={page === 1} onClick={() => { setPage(page - 1); scrollToWall(); }}><ChevronLeft size={17} />上一頁</button>
+          <span>{page} / {pageCount}</span>
+          <button disabled={page === pageCount} onClick={() => { setPage(page + 1); scrollToWall(); }}>下一頁<ChevronRight size={17} /></button>
+        </nav>}
+        <a className="cheer-line" href="https://line.me/R/ti/p/@166zozmd" target="_blank" rel="noopener noreferrer">加入官方 LINE 帳號，不漏接重要日程 →</a>
       </section>
 
-      <section className="mt-12"><div className="mb-6 flex items-end justify-between gap-4"><div><div className="mb-2 flex items-center gap-2 text-xs font-black tracking-[0.18em] text-rose-500"><Sparkles className="h-4 w-4" />CHEER NOTES</div><h2 className="text-2xl font-black tracking-tight text-slate-800">最新祝福</h2><p className="mt-1 text-sm font-medium text-slate-400">每一句都值得被看見</p></div><span className="rounded-full border border-rose-100 bg-rose-50 px-3 py-1.5 text-xs font-black text-rose-500">{stats.total} 則心意</span></div>
-        {cheers.length ? <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">{cheers.map((cheer, index) => { const tone = colors[index % colors.length]; return <article key={cheer.id} className={`group relative flex min-h-[190px] flex-col overflow-hidden rounded-2xl border border-t-4 bg-white p-5 shadow-[0_8px_18px_rgba(65,51,31,0.06)] transition duration-300 hover:-translate-y-1 hover:shadow-[0_16px_28px_rgba(65,51,31,0.12)] ${tone}`}><div className="absolute -right-7 -top-7 h-24 w-24 rounded-full bg-current opacity-[0.045] transition-transform duration-500 group-hover:scale-150" /><div className="relative flex items-center justify-between"><span className="flex h-8 w-8 items-center justify-center rounded-xl bg-current/10"><Quote className="h-4 w-4" /></span><span className="text-[10px] font-black tracking-[0.16em] text-slate-300">CHEER NOTE</span></div><p className="relative my-5 flex-grow text-base font-bold leading-7 text-slate-700">{cheer.message}</p><div className="relative flex items-center justify-between border-t border-slate-100 pt-3 text-xs font-bold text-slate-400"><span className={`inline-flex items-center gap-1 ${tone.split(' ').at(-1)}`}><Heart className="h-3.5 w-3.5 fill-current" />考生加油</span><time>{new Date(cheer.createdAt).toLocaleDateString('zh-TW', { month: 'short', day: 'numeric' })}</time></div></article>; })}</div> : <div className="rounded-2xl border border-dashed border-rose-200 bg-white/60 py-14 text-center"><MessageCircleHeart className="mx-auto mb-3 h-10 w-10 text-rose-300" /><p className="font-bold text-slate-500">成為第一位留下祝福的人吧！</p></div>}
-      </section>
-
-      {totalPages > 1 && <nav aria-label="祝福分頁" className="mt-8 flex items-center justify-center gap-3"><button type="button" onClick={() => setPage((current) => Math.max(1, current - 1))} disabled={page === 1} className="inline-flex items-center gap-1 rounded-xl border border-rose-100 bg-white px-4 py-2.5 text-sm font-black text-rose-500 shadow-sm transition hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-40"><ChevronLeft className="h-4 w-4" />上一頁</button><span className="rounded-xl bg-rose-50 px-4 py-2.5 text-sm font-black text-rose-600">第 {page} / {totalPages} 頁</span><button type="button" onClick={() => setPage((current) => Math.min(totalPages, current + 1))} disabled={page === totalPages} className="inline-flex items-center gap-1 rounded-xl border border-rose-100 bg-white px-4 py-2.5 text-sm font-black text-rose-500 shadow-sm transition hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-40">下一頁<ChevronRight className="h-4 w-4" /></button></nav>}
-
-      {ritual && <WishRitualModal message={ritual.message} onComplete={completeSubmit} onCancel={() => setRitual(null)} />}
-    </main>
+      <WishRitualModal mode={modal} onClose={() => setModal(null)} onSent={post => {
+        setPage(1);
+        setFilter('new');
+        setLastPost(post);
+        setRows(current => [post, ...current.filter(row => row.id !== post.id)].slice(0, pageSize));
+        setModal(null);
+        requestAnimationFrame(scrollToWall);
+      }} />
+    </>
   );
 };

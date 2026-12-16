@@ -208,20 +208,21 @@ const RulesPage: React.FC = () => (
 
 const App: React.FC = () => {
   const location = useLocation();
+  const isCheerWall = /^\/cheer-wall\/?$/i.test(location.pathname);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
 
   return (
-    <div className="relative flex min-h-screen flex-col overflow-x-hidden bg-[#f5f0e7] text-slate-800 selection:bg-[#ffcb4d] selection:text-[#10264e]">
+    <div className={isCheerWall ? 'cheer-shell' : 'relative flex min-h-screen flex-col overflow-x-hidden bg-[#f5f0e7] text-slate-800 selection:bg-[#ffcb4d] selection:text-[#10264e]'}>
       <ScrollToTop />
-      <ClockHeader isMenuOpen={isMenuOpen} onMenuToggle={() => setIsMenuOpen((current) => !current)} />
+      <ClockHeader isCheerWall={isCheerWall} isMenuOpen={isMenuOpen} onMenuToggle={() => setIsMenuOpen((current) => !current)} />
       <SidebarMenu isOpen={isMenuOpen} onClose={() => setIsMenuOpen(false)} />
       
       {/* Dynamic Background (Light Theme) */}
-      <div className="fixed inset-0 z-0 overflow-hidden pointer-events-none">
+      {!isCheerWall && <div className="fixed inset-0 z-0 overflow-hidden pointer-events-none">
         <div className="absolute inset-0 bg-[#f5f0e7]"></div>
-      </div>
+      </div>}
 
-      <main className="container z-10 mx-auto flex w-full max-w-6xl flex-grow flex-col px-5 pb-8 pt-32 sm:px-8 sm:pt-36">
+      <main className={isCheerWall ? 'cheer-main' : 'container z-10 mx-auto flex w-full max-w-6xl flex-grow flex-col px-5 pb-8 pt-32 sm:px-8 sm:pt-36'}>
         <RouteErrorBoundary resetKey={location.pathname}>
           <Routes>
             <Route path="/" element={<HomeContent />} />

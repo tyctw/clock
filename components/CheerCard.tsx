@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowUpRight, MessageCircleHeart, Quote } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { supabase } from '../lib/supabase';
+import { readCheers } from '../lib/cheers';
 
 interface Cheer { id: number; message: string; }
 
@@ -11,10 +11,10 @@ const CheerCard: React.FC = () => {
 
   useEffect(() => {
     const fetchCheers = async () => {
-      const { data } = await supabase.from('cheers').select('id, message').order('created_at', { ascending: false }).limit(10);
-      if (data?.length) setCheers(data);
+      const { rows: data } = await readCheers(1);
+      if (data.length) setCheers(data.slice(0, 10));
     };
-    fetchCheers();
+    fetchCheers().catch(() => setCheers([]));
   }, []);
 
   useEffect(() => {

@@ -34,7 +34,7 @@ const StrategyPage: React.FC = () => {
 
         <div className="relative z-10 flex flex-col items-center text-center max-w-3xl mx-auto">
           <div className={`w-24 h-24 sm:w-32 sm:h-32 rounded-[2rem] flex items-center justify-center bg-white shadow-xl border-4 ${activeContent.borderColor} ${activeContent.color} mb-8 transform -rotate-3 hover:rotate-0 transition-transform duration-500`}>
-            {React.cloneElement(activeContent.icon as React.ReactElement, { className: 'w-12 h-12 sm:w-16 sm:h-16' })}
+            {React.cloneElement(activeContent.icon as React.ReactElement<{ className?: string }>, { className: 'w-12 h-12 sm:w-16 sm:h-16' })}
           </div>
           <h1 className="text-4xl sm:text-5xl md:text-6xl font-black text-slate-800 tracking-tight mb-6 leading-tight">
             {activeContent.title} <span className="text-transparent bg-clip-text bg-gradient-to-r from-slate-500 to-slate-400">完整攻略</span>
